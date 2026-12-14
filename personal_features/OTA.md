@@ -20,11 +20,12 @@ background checks, remote wake or forced updates.
 - RC comparison is numeric: rc.10 follows rc.9. Same and older versions are
   rejected. The manifest and embedded application identity must agree.
 
-The initial bootstrap is `0.9.0-rc.2`. It replaces the old unconfigured trial
-whose internal label was `Personal 1.0.0-rc.1`, using a manual application
-installation. That deliberate one-time version reset cannot use the old OTA
-channel. Later updates must increase from the new version. The next candidate
-`0.9.0-rc.3` can verify the actual OTA path without changing reader features.
+The rc.8 candidate uses the existing testing channel and verification key.
+An X4 Pro already running a compatible CrossLoop test version such as rc.5
+or rc.7 needs only the signed, published Wi-Fi offer. Use this route for
+that reader. Retain the X3 transition as a separate check if it still runs
+the manufacturer's software. The old Personal 1.0.0-rc.1 trial predates
+the configured feed. Do not infer compatibility from the product name.
 
 ## Publishing
 
@@ -72,11 +73,10 @@ Open **Settings → System → Check for Updates**, select a network if asked,
 verify the offered version, and choose **Update**. Wait for the restart, then
 check **Settings → System → About** and reopen the previously used book.
 
-For the initial bootstrap, a manually installed application is required. It
-can be copied using USB or Wi-Fi File Transfer and selected through the existing
-SD firmware updater when the installed firmware accepts that model tag. The
-dedicated X3 application must not be assumed compatible with an official
-combined X3/X4 updater; establish the X3 transition separately.
+Stop if the version or exact board cannot be established, if a check
+fails or if the battery is low. Never substitute a cable transfer or a
+card-based flash for an unavailable X4 Pro wireless update. Keep the
+reader powered during a confirmed installation.
 
 Before a live trial, retain the reader's SD settings/progress and original full
 flash recovery image locally. OTA writes the inactive application slot and
@@ -92,7 +92,7 @@ model, plus preservation of settings/progress and a verified recovery route.
 Host parsing/signature tests and successful builds do not establish device
 network compatibility, power-loss recovery, runtime heap or physical behavior.
 
-## Current evidence
+## Earlier bootstrap evidence
 
 The bootstrap `0.9.0-rc.2` has passed 318 production C++ host checks across both
 models/channels, three host signing tests, four independent source reviews,

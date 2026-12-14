@@ -1,19 +1,17 @@
-# CrossLoop
+# CrossLoop for Xteink X3 and X4 Pro
 
-Experimental e-reader firmware for the **Xteink X4 Pro** and a dedicated **Xteink X3** build, based on [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader).
+The 0.9.0-rc.8 testing candidate brings Apps & Today to both readers. It retains dedicated Wi-Fi services, reading tools and previously saved pages. General web browsing, web search and link navigation are deferred. CrossLoop is an independent downstream build of CrossPoint.
 
-**v0.9 testing.** This is an independent downstream project, not an official CrossPoint release. X4 Pro and X3 require their own application images; do not interchange them. Physical validation is ongoing.
+- [Reader guide and hands-on checks](personal_features/RC8-TESTING.md)
+- [Signed wireless updates and recovery](personal_features/OTA.md)
+- [Building the two applications](FORK.md)
+- [Feature history](personal_features/FEATURES.md) and [optional offline content](personal_features/README.md)
+- [Upstream documentation](UPSTREAM-README.md)
 
-- [CrossLoop features and status](personal_features/FEATURES.md)
-- [rc4 setup and device testing](personal_features/RC4-TESTING.md)
-- [Wi-Fi updates, publishing and recovery](personal_features/OTA.md)
-- [Build setup and upstream lineage](FORK.md)
-- [Original CrossPoint documentation](UPSTREAM-README.md)
+## Updating an X4 Pro
 
-The first configured release is `0.9.0-rc.2`. Once it is manually installed, newer signed releases are offered through **Settings → System → Check for Updates**. Test versions follow the CrossLoop testing feed; stable versions follow stable releases. See the OTA guide before installing, including the initial dedicated-X3 transition limitation.
+Wait for the signed version to appear in **Settings → System → Check for Updates** on an X4 Pro already running a compatible CrossLoop testing build. Verify the offer before confirming. There is no background installation. An application file on a PC does not make the update available over Wi-Fi.
 
-The rc4 candidate adds native text browsing, TickTick, RSS/Atom, illustrated weather, a read-only calendar agenda, editable library details and genre/series sorting. It also includes daily sleep cards, image import, reading statistics, Crossed Orbits holiday artwork and optional timed light restoration on X4 Pro. Connections are user-configurable. The text browser does not run JavaScript; calendar uses an HTTPS ICS subscription. Read the rc4 guide for limits and physical tests before treating this candidate as stable.
+The standard X4 and the X4 Pro use different chips. This release targets X4 Pro and dedicated X3 only. Each application has a separate board identifier, signature and download. A stock X3 requires a separate compatibility check before its first installation. Additional artwork, dictionaries and personal data are separate from firmware updates.
 
-Optional picture packs contain Forest Dawn and Quiet Orbit in each panel's dimensions. These are SD-card files; firmware OTA does not install them automatically.
-
-The source retains the upstream MIT license and notices, and the pinned FreeInk SDK submodule. Initialize submodules before building. Source and releases contain no reader books, account credentials or private signing key.
+The source includes the upstream license, notices and the pinned FreeInk SDK. Private credentials and signing material belong outside this tree.

@@ -1,4 +1,4 @@
-#include "WebReaderActivity.h"
+#include "SavedPageReaderActivity.h"
 
 #include <GfxRenderer.h>
 #include <I18n.h>
@@ -18,20 +18,19 @@ namespace {
 constexpr int TOP = 64;
 constexpr int BOTTOM = 96;
 constexpr int SIDE = 20;
-constexpr fui::ActionId LINKS = 1;
+constexpr fui::ActionId CLOSE = 1;
 constexpr fui::ActionId PREVIOUS = 2;
 constexpr fui::ActionId NEXT = 3;
-constexpr fui::ActionId FOLLOW = 4;
 }  // namespace
 
-int WebReaderActivity::textWidth(size_t start, size_t end) {
+int SavedPageReaderActivity::textWidth(size_t start, size_t end) {
   const char saved = text[end];
   text[end] = 0;
   const int width = renderer.getTextWidth(UI_12_FONT_ID, text + start);
   text[end] = saved;
   return width;
 }
-bool WebReaderActivity::loadPage() {
+bool SavedPageReaderActivity::loadPage() {
   lineCount = 0;
   if (!file || offsets[currentPage] > textBytes || !file.seek(bodyOffset + offsets[currentPage])) return false;
   const size_t wanted = std::min<size_t>(sizeof(text) - 1, textBytes - offsets[currentPage]);
@@ -54,32 +53,21 @@ bool WebReaderActivity::loadPage() {
   nextOffset = offsets[currentPage] + pos;
   return wanted == 0 || pos > 0;
 }
-void WebReaderActivity::onEnter() {
+void SavedPageReaderActivity::onEnter() {
   Activity::onEnter();
   resetUi();
-  app.on(LINKS, action, this);
+  app.on(CLOSE, action, this);
   app.on(PREVIOUS, action, this);
   app.on(NEXT, action, this);
-  app.on(FOLLOW, action, this);
   app.setScreen(controls, this);
   auto info = makeUniqueNoThrow<crossloop::web::PageInfo>();
   failed = !info || !crossloop::web::openPageFile(key, file, *info);
   if (!info)
     LOG_ERR("WEB", "Page metadata allocation failed: %u bytes",
             static_cast<unsigned>(sizeof(crossloop::web::PageInfo)));
-  linkOffsets.fill(UINT32_MAX);
   if (!failed) {
     textBytes = info->textBytes;
     bodyOffset = info->bodyOffset;
-    linkCount = static_cast<uint8_t>(info->links);
-    auto link = makeUniqueNoThrow<crossloop::web::PageLink>();
-    if (!link) {
-      LOG_ERR("WEB", "Link metadata allocation failed: %u bytes",
-              static_cast<unsigned>(sizeof(crossloop::web::PageLink)));
-    } else {
-      for (unsigned i = 0; i < linkCount; ++i)
-        if (crossloop::web::readPageLink(file, *info, i, *link)) linkOffsets[i] = link->textOffset;
-    }
   }
   {
     RenderLock lock(*this);
@@ -87,15 +75,15 @@ void WebReaderActivity::onEnter() {
   }
   requestUpdate();
 }
-void WebReaderActivity::onExit() {
+void SavedPageReaderActivity::onExit() {
   closeRouting();
   if (file) file.close();
   Activity::onExit();
 }
-void WebReaderActivity::turn(int direction) {
+void SavedPageReaderActivity::turn(int direction) {
   RenderLock lock(*this);
   if (failed || (direction < 0 && currentPage == 0) ||
-      (direction > 0 && (nextOffset >= textBytes || currentPage + 1 >= offsets.size())))
+      (direction > 0 && (nextOffset >= textBytes || size_t{currentPage} + 1 >= offsets.size())))
     return;
   closeRouting();
   if (direction > 0)
@@ -105,20 +93,16 @@ void WebReaderActivity::turn(int direction) {
   failed = !loadPage();
   requestUpdate();
 }
-void WebReaderActivity::action(const fui::ActionEvent& event, void* user) {
-  auto& self = *static_cast<WebReaderActivity*>(user);
+void SavedPageReaderActivity::action(const fui::ActionEvent& event, void* user) {
+  auto& self = *static_cast<SavedPageReaderActivity*>(user);
   self.app.clearTapFlash();
-  if (event.action == LINKS)
-    finish();
-  else if (event.action == FOLLOW && event.value >= 0 && event.value < self.linkCount) {
-    self.closeRouting();
-    self.setResult(WebLinkResult{static_cast<unsigned>(event.value)});
+  if (event.action == CLOSE) {
     finish();
   } else if (event.action == PREVIOUS || event.action == NEXT) {
     self.turn(event.action == PREVIOUS ? -1 : 1);
   }
 }
-void WebReaderActivity::loop() {
+void SavedPageReaderActivity::loop() {
   const auto touch = routeTouch(mappedInput);
   if (touch.routed && app.invalidated()) requestUpdate();
   if (touch) return;
@@ -130,48 +114,21 @@ void WebReaderActivity::loop() {
   else if (mappedInput.wasReleased(MappedInputManager::Button::NavPrevious))
     turn(-1);
 }
-void WebReaderActivity::controls(UiScreen& screen, void* user) {
-  auto& self = *static_cast<WebReaderActivity*>(user);
-  // Only indexed markers become links; literal "[1]" in article text is inert.
-  // 20 inline targets + 3 footer controls fit the shared 24-entry routing table.
-  unsigned targets = 0;
-  const int lineHeight = self.renderer.getLineHeight(UI_12_FONT_ID) + 4;
-  for (unsigned i = 0; !self.failed && i < self.linkCount && targets < 20; ++i) {
-    const uint32_t absolute = self.linkOffsets[i];
-    if (absolute == UINT32_MAX || absolute < self.offsets[self.currentPage]) continue;
-    const uint32_t relative = absolute - self.offsets[self.currentPage];
-    char marker[8];
-    const int length = snprintf(marker, sizeof(marker), "[%u]", i + 1);
-    for (unsigned row = 0; row < self.lineCount; ++row) {
-      const auto& line = self.lines[row];
-      if (relative < line.offset || relative + length > line.offset + line.length ||
-          memcmp(self.text + relative, marker, length))
-        continue;
-      const int x = SIDE + self.textWidth(line.offset, relative);
-      const int w = self.textWidth(relative, relative + length);
-      const int y = TOP + row * lineHeight;
-      screen.frame().hit(fui::Rect{static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w),
-                                   static_cast<int16_t>(lineHeight)},
-                         FOLLOW, static_cast<int16_t>(i), fui::InputTouch);
-      self.renderer.drawLine(x, y + lineHeight - 2, x + w, y + lineHeight - 2, 1, true);
-      ++targets;
-      break;
-    }
-  }
+void SavedPageReaderActivity::controls(UiScreen& screen, void* user) {
+  auto& self = *static_cast<SavedPageReaderActivity*>(user);
   const int width = self.renderer.getScreenWidth();
   const int y = self.renderer.getScreenHeight() - 52;
   const int third = (width - 2 * SIDE) / 3;
-  const char* labels[] = {tr(STR_WEB_LINKS), tr(STR_PREV_PAGE), tr(STR_NEXT_PAGE)};
-  const fui::ActionId actions[] = {LINKS, PREVIOUS, NEXT};
+  const char* labels[] = {tr(STR_BACK), tr(STR_PREV_PAGE), tr(STR_NEXT_PAGE)};
+  const fui::ActionId actions[] = {CLOSE, PREVIOUS, NEXT};
   for (int i = 0; i < 3; ++i) {
     fui::ButtonProps button;
     button.label = labels[i];
     button.action = actions[i];
     button.inputMask = fui::InputTouch;
-    button.enabled =
-        i == 0 ||
-        (!self.failed && (i == 1 ? self.currentPage > 0
-                                 : self.nextOffset < self.textBytes && self.currentPage + 1 < self.offsets.size()));
+    button.enabled = i == 0 || (!self.failed && (i == 1 ? self.currentPage > 0
+                                                        : self.nextOffset < self.textBytes &&
+                                                              size_t{self.currentPage} + 1 < self.offsets.size()));
     button.text = screen.theme().bodyText;
     fui::button(
         screen.frame(),
@@ -179,11 +136,11 @@ void WebReaderActivity::controls(UiScreen& screen, void* user) {
         button);
   }
 }
-void WebReaderActivity::render(RenderLock&&) {
+void SavedPageReaderActivity::render(RenderLock&&) {
   renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
-                 tr(STR_TEXT_WEB));
+                 tr(STR_WEB_SAVED));
   if (failed)
     renderer.drawText(UI_12_FONT_ID, SIDE, TOP, tr(STR_FILE_OPEN_FAILED));
   else {
@@ -198,7 +155,7 @@ void WebReaderActivity::render(RenderLock&&) {
     }
     char position[96];
     snprintf(position, sizeof(position), tr(STR_WEB_PAGE_NUMBER), static_cast<unsigned>(currentPage + 1));
-    const bool limitReached = nextOffset < textBytes && currentPage + 1 >= offsets.size();
+    const bool limitReached = nextOffset < textBytes && size_t{currentPage} + 1 >= offsets.size();
     renderer.drawText(UI_10_FONT_ID, SIDE, renderer.getScreenHeight() - 82,
                       limitReached ? tr(STR_WEB_PAGE_LIMIT) : position);
   }

@@ -1,4 +1,3 @@
-#include <HalMemory.h>
 #include <HalStorage.h>
 
 #include <cassert>
@@ -6,72 +5,112 @@
 #include <cstring>
 
 #include "util/SavedItems.h"
+
 namespace saved = crossloop::saved;
+using saved::Kind;
+using saved::PinState;
+using saved::Result;
 constexpr char path[] = "/.crosspoint/crossloop-saved.bin";
 constexpr char backup[] = "/.crosspoint/crossloop-saved.bin.bak";
 constexpr char part[] = "/.crosspoint/crossloop-saved.bin.part";
+
+// Build existing CLSAVE1 bytes independently from the new streaming writer.
+std::vector<uint8_t> original(std::initializer_list<saved::Entry> rows) {
+  static_assert(sizeof(saved::Entry) == 1123);
+  std::vector<uint8_t> bytes{'C', 'L', 'S', 'A', 'V', 'E', '1', 0, static_cast<uint8_t>(rows.size())};
+  bytes.resize(16);
+  for (const auto& row : rows) {
+    const auto* data = reinterpret_cast<const uint8_t*>(&row);
+    bytes.insert(bytes.end(), data, data + sizeof(row));
+  }
+  unsigned hash = 2166136261u;
+  for (size_t i = 0; i < bytes.size(); ++i)
+    if (i < 12 || i >= 16) hash = (hash ^ bytes[i]) * 16777619u;
+  for (unsigned i = 0; i < 4; ++i) bytes[12 + i] = static_cast<uint8_t>(hash >> (i * 8));
+  return bytes;
+}
+
 int main() {
-  saved::Table table, loaded;
+  static_assert(sizeof(saved::Listing) < 6000);
   fake::reset();
-  assert(saved::load(table) && table.count == 0);
-  assert(saved::put(table, saved::Kind::Book, "First", "/Books/first.epub"));
-  assert(saved::put(table, saved::Kind::Book, "Renamed", "/Books/first.epub") && table.count == 1);
-  dream_memory::failAfter = 0;
-  assert(!saved::put(table, saved::Kind::Book, "Changed", "/Books/first.epub"));
-  assert(!strcmp(table.entries[0].title, "Renamed") && table.count == 1);
-  assert(saved::put(table, saved::Kind::Web, "Web", "https://example.com/"));
-  assert(!saved::put(table, saved::Kind::Web, "Bad", "file:///private"));
-  assert(!saved::put(table, saved::Kind::Book, "Bad", "/Books/../private"));
-  assert(!saved::put(table, saved::Kind::Book, "\xc0\x80", "/bad.epub"));
-  assert(!saved::put(table, saved::Kind::Book, "\xed\xa0\x80", "/bad.epub"));
-  assert(!saved::put(table, saved::Kind::Book, "Line\nbreak", "/bad.epub"));
-  std::string longTitle(95, 'a');
-  longTitle += "\xc3\xa9";
-  assert(saved::put(table, saved::Kind::Book, longTitle, "/unicode.epub"));
-  assert(strlen(table.entries[2].title) == 95);
-  assert(saved::save(table) && saved::load(loaded) && loaded.count == 3);
-  const auto first = fake::files.at(path)->bytes;
-  assert(saved::erase(table, 1) && table.count == 2);
-  assert(saved::save(table) && fake::files.at(backup)->bytes == first);
-  const auto second = fake::files.at(path)->bytes;
-  fake::files.at(path)->bytes[20] ^= 1;
-  assert(saved::load(loaded) && loaded.count == 3);
-  assert(saved::save(table) && fake::files.at(backup)->bytes == first);
-  for (int fault = 0; fault < 6; ++fault) {
-    fake::files.at(path)->bytes = second;
+  saved::Listing listing;
+  saved::Entry entry;
+  assert(saved::load(listing) && listing.count == 0);
+  assert(!saved::hasArchivedAddresses());
+  assert(!saved::resolve(listing, 0, entry));
+  const saved::Entry book{Kind::Book, "First", "/Books/first.epub"};
+  const saved::Entry archived{Kind::Web, "Old", "https://example.com/kept"};
+  const auto mixed = original({archived, book});
+  fake::add(path, "");
+  fake::files.at(path)->bytes = mixed;
+  assert(saved::hasArchivedAddresses());
+  assert(saved::load(listing) && listing.count == 2);
+  assert(saved::resolve(listing, 0, entry) && !strcmp(entry.target, archived.target));
+  assert(saved::state(Kind::Book, book.target) == PinState::Pinned);
+  assert(saved::pin(Kind::Book, "Renamed", book.target) == Result::Saved);
+  assert(fake::files.at(path)->bytes == mixed);  // A repeated pin must not toggle or overwrite.
+  assert(saved::unpin(Kind::Web, archived.target) == Result::Removed);
+  assert(!saved::hasArchivedAddresses());
+  assert(fake::files.at(path)->bytes == original({book}) && fake::files.at(backup)->bytes == mixed);
+  assert(!saved::resolve(listing, 0, entry));  // Stale selection must not open a different row.
+  assert(saved::unpin(Kind::Web, archived.target) == Result::Invalid);
+  assert(saved::pin(Kind::Web, "Bad", "file:///private") == Result::Invalid);
+  assert(saved::pin(Kind::Book, "Bad", "/Books/../private") == Result::Invalid);
+  assert(saved::pin(Kind::Book, "\xc0\x80", "/bad.epub") == Result::Invalid);
+  assert(saved::pin(Kind::Book, "\xed\xa0\x80", "/bad.epub") == Result::Invalid);
+  assert(saved::pin(Kind::Book, "Line\nbreak", "/bad.epub") == Result::Invalid);
+  const auto title = std::string(95, 'a') + "\xc3\xa9";
+  const auto longPath = "/" + std::string(1023, 'x');
+  assert(saved::pin(Kind::Book, title.c_str(), longPath.c_str()) == Result::Saved);
+  assert(saved::load(listing) && listing.count == 2);
+  assert(saved::resolve(listing, 1, entry) && strlen(entry.title) == 95 && entry.target == longPath);
+  assert(strlen(listing.rows[1].hint) < sizeof(listing.rows[1].hint));
+  assert(saved::pin(Kind::Book, "Bad", (longPath + "x").c_str()) == Result::Invalid);
+  const auto stable = fake::files.at(path)->bytes;
+  for (int fault = 0; fault < 9; ++fault) {
+    fake::files.at(path)->bytes = stable;
     if (fault == 0) fake::failWrite = 0;
     if (fault == 1) fake::shortWrite = 7;
     if (fault == 2) fake::failClosePath = part;
     if (fault == 3) fake::failRename = 0;
     if (fault == 4) fake::failRename = 1;
-    if (fault == 5) dream_memory::failAfter = 0;
-    assert(!saved::save(table));
-    assert(saved::load(loaded) && loaded.count == 2);
-    assert(dream_memory::allocations == 0);
+    if (fault == 5) fake::failAlloc = 0;
+    if (fault == 6) fake::failRead = 0;
+    if (fault == 7) fake::failRead = 4;   // Read while copying the validated rows.
+    if (fault == 8) fake::failWrite = 4;  // Final checksum header.
+    const auto outcome = saved::pin(Kind::Book, "New", "/new.epub");
+    assert(outcome == (fault == 5 ? Result::NoMemory : Result::StorageError));
+    assert(saved::load(listing) && listing.count == 2);
+    assert(fake::files.at(path)->bytes == stable);
   }
   fake::add(backup, "");
-  fake::files.at(backup)->bytes = first;
-  fake::files.at(path)->bytes[0] = 'X';
+  fake::files.at(backup)->bytes = mixed;
+  fake::files.at(path)->bytes[20] ^= 1;
+  assert(saved::load(listing) && listing.count == 2 && listing.rows[0].kind == Kind::Web);
+  assert(saved::unpin(Kind::Book, book.target) == Result::Removed);
+  assert(fake::files.at(path)->bytes == original({archived}) && fake::files.at(backup)->bytes == mixed);
+  fake::files.at(path)->bytes = original({book, book});  // Valid checksum, duplicate logical entry.
   fake::files.at(backup)->bytes[0] = 'Y';
   const auto broken = fake::files.at(path)->bytes;
-  assert(!saved::load(loaded) && loaded.count == 0);
-  assert(!saved::save(table) && fake::files.at(path)->bytes == broken);
+  assert(!saved::load(listing) && listing.count == 0);
+  assert(saved::state(Kind::Book, book.target) == PinState::Unavailable);
+  assert(saved::pin(Kind::Book, "New", "/new.epub") == Result::StorageError);
+  assert(fake::files.at(path)->bytes == broken);
   fake::reset();
-  assert(saved::toggle(saved::Kind::Book, "Book", "/book.epub") == saved::Result::Saved);
-  assert(saved::contains(saved::Kind::Book, "/book.epub"));
-  assert(saved::toggle(saved::Kind::Book, "Book", "/book.epub") == saved::Result::Removed);
-  dream_memory::failAfter = 0;
-  assert(saved::toggle(saved::Kind::Book, "Book", "/book.epub") == saved::Result::NoMemory);
-  assert(!saved::contains(saved::Kind::Book, "/book.epub"));
-  table.count = 0;
-  for (unsigned i = 0; i < saved::CAPACITY; ++i)
-    assert(saved::put(table, saved::Kind::Book, "Book", "/book" + std::to_string(i) + ".epub"));
-  assert(!saved::put(table, saved::Kind::Book, "Extra", "/extra.epub"));
-  assert(saved::save(table) && saved::load(loaded) && loaded.count == saved::CAPACITY);
-  assert(saved::toggle(saved::Kind::Book, "Extra", "/extra.epub") == saved::Result::Full);
+  assert(saved::pin(Kind::Book, "Book", "/book.epub") == Result::Saved);
+  assert(saved::unpin(Kind::Book, "/book.epub") == Result::Removed);
+  assert(saved::load(listing) && listing.count == 0 && fake::files.at(path)->bytes == original({}));
+  for (unsigned i = 0; i < saved::CAPACITY; ++i) {
+    const auto url = "https://example.com/" + std::to_string(i);
+    assert(saved::pin(Kind::Web, "Archive", url.c_str()) == Result::Saved);
+  }
+  assert(saved::load(listing) && listing.count == saved::CAPACITY);
+  assert(saved::pin(Kind::Book, "Extra", "/extra.epub") == Result::Full);
+  assert(saved::unpin(Kind::Web, "https://example.com/31") == Result::Removed);
+  assert(saved::pin(Kind::Book, "Extra", "/extra.epub") == Result::Saved);
+  assert(saved::load(listing) && saved::resolve(listing, 31, entry) && !strcmp(entry.target, "/extra.epub"));
   fake::add(part);
   fake::files.at(part)->directory = true;
-  assert(!saved::save(table) && fake::files.at(part)->directory);
-  assert(dream_memory::allocations == 0);
-  std::puts("Saved items: persistence, recovery, bounds, UTF-8 and fault checks passed");
+  assert(saved::unpin(Kind::Book, "/extra.epub") == Result::StorageError && fake::files.at(part)->directory);
+  std::puts("Saved items: CLSAVE1 migration, offline references, recovery, bounds, UTF-8 and fault checks passed");
 }

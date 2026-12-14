@@ -9,19 +9,15 @@
 
 #include "FileBrowserActivity.h"
 #include "RecentBooksStore.h"
-#include "activities/library/LibraryListActivity.h"
 #include "activities/library/SavedItemsActivity.h"
 #include "activities/network/CalendarActivity.h"
 #include "activities/network/FeedActivity.h"
 #include "activities/network/ImageImportActivity.h"
-#include "activities/network/NativeBrowserActivity.h"
-#include "activities/network/NetworkModeSelectionActivity.h"
-#include "activities/network/TextWebActivity.h"
+#include "activities/network/SavedPagesActivity.h"
 #include "activities/network/TickTickActivity.h"
 #include "activities/network/WeatherActivity.h"
 #include "activities/reader/ReadingStatsActivity.h"
 #include "activities/settings/ClockSettingsActivity.h"
-#include "activities/settings/SettingsListActivity.h"
 #include "activities/settings/SystemHealthActivity.h"
 #include "components/UITheme.h"
 #include "components/UiTextBand.h"
@@ -36,10 +32,9 @@ constexpr StrId LABELS[4][6] = {
     {StrId::STR_RESUME, StrId::STR_LIBRARY, StrId::STR_DREAM_PINNED_BOOKS, StrId::STR_DREAM_READ_LATER,
      StrId::STR_DREAM_WORD_BANK, StrId::STR_READING_STATS},
     {StrId::STR_DREAM_DAILY_GOAL, StrId::STR_PERSONAL_SLEEP_TICKTICK, StrId::STR_CALENDAR, StrId::STR_DREAM_WEATHER},
-    {StrId::STR_NATIVE_BROWSER, StrId::STR_DREAM_BOOKMARKS, StrId::STR_DREAM_FEEDS, StrId::STR_DREAM_IMAGE_IMPORT,
-     StrId::STR_TEXT_WEB},
+    {StrId::STR_WEB_SAVED, StrId::STR_DREAM_FEEDS, StrId::STR_DREAM_IMAGE_IMPORT},
     {StrId::STR_SETTINGS_TITLE, StrId::STR_FILE_TRANSFER, StrId::STR_DREAM_CLOCK, StrId::STR_DREAM_HEALTH}};
-constexpr int COUNTS[] = {6, 4, 5, 4};
+constexpr int COUNTS[] = {6, 4, 3, 4};
 }  // namespace
 int CrossLoopHubActivity::listCount() const { return COUNTS[tab]; }
 const char* CrossLoopHubActivity::headerTitle() const { return tr(STR_DREAM_APPS); }
@@ -71,6 +66,7 @@ void CrossLoopHubActivity::onTabAction(int index) {
   if (index < 0 || index >= tabCount()) return;
   RenderLock lock(*this);
   app.clearTapFlash();
+  closeRouting();
   tab = index;
   activeNav().followOnBuild = true;
   requestUpdate();
@@ -120,10 +116,6 @@ void CrossLoopHubActivity::buildScreen(UiScreen& screen) {
   syncTabListViewport(screen, props);
   screen.list(props);
 }
-void CrossLoopHubActivity::openBrowser(const std::string& url) {
-  auto activity = makeUniqueNoThrow<NativeBrowserActivity>(renderer, mappedInput, url);
-  if (activity) startActivityForResult(std::move(activity), [this](const ActivityResult&) { refreshOverview(); });
-}
 void CrossLoopHubActivity::activateIndex(int index) {
   if (index < 0 || index >= listCount()) return;
   app.clearTapFlash();
@@ -136,22 +128,22 @@ void CrossLoopHubActivity::activateIndex(int index) {
         return;
       }
       case 1:
-        activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput);
-        break;
+        activityManager.goToLibrary();
+        return;
       case 2:
         activity = makeUniqueNoThrow<SavedItemsActivity>(renderer, mappedInput, crossloop::saved::Kind::Book);
         break;
       case 3:
-        if (Storage.ensureDirectoryExists("/WebPages"))
-          activity = makeUniqueNoThrow<FileBrowserActivity>(renderer, mappedInput, "/WebPages");
-        else {
+      case 4: {
+        const auto* path = index == 3 ? "/WebPages" : "/Word Bank";
+        if (!Storage.ensureDirectoryExists(path)) {
           RenderLock lock(*this);
           GUI.drawPopup(renderer, tr(STR_FILE_OPEN_FAILED));
+          return;
         }
+        activity = makeUniqueNoThrow<FileBrowserActivity>(renderer, mappedInput, path);
         break;
-      case 4:
-        activity = makeUniqueNoThrow<FileBrowserActivity>(renderer, mappedInput, "/Word Bank");
-        break;
+      }
       case 5:
         activity = makeUniqueNoThrow<ReadingStatsActivity>(renderer, mappedInput);
         break;
@@ -174,43 +166,38 @@ void CrossLoopHubActivity::activateIndex(int index) {
   } else if (tab == 2) {
     switch (index) {
       case 0:
-        openBrowser();
-        return;
-      case 1: {
-        auto bookmarks = makeUniqueNoThrow<SavedItemsActivity>(renderer, mappedInput, crossloop::saved::Kind::Web);
-        if (bookmarks)
-          startActivityForResult(std::move(bookmarks), [this](const ActivityResult& result) {
-            if (!result.isCancelled)
-              if (const auto* address = std::get_if<WebAddressResult>(&result.data)) openBrowser(address->url);
-          });
-        return;
-      }
-      case 2:
+        activity = makeUniqueNoThrow<SavedPagesActivity>(renderer, mappedInput);
+        break;
+      case 1:
         activity = makeUniqueNoThrow<FeedActivity>(renderer, mappedInput);
         break;
-      case 3:
+      case 2:
         activity = makeUniqueNoThrow<ImageImportActivity>(renderer, mappedInput);
-        break;
-      case 4:
-        activity = makeUniqueNoThrow<TextWebActivity>(renderer, mappedInput);
         break;
     }
   } else {
     switch (index) {
       case 0:
-        activity = makeUniqueNoThrow<SettingsListActivity>(renderer, mappedInput);
-        break;
+        activityManager.goToSettings();
+        return;
       case 1:
-        activity = makeUniqueNoThrow<NetworkModeSelectionActivity>(renderer, mappedInput);
-        break;
+        activityManager.goToFileTransfer();
+        return;
       case 2:
-        if (halClock.isAvailable()) activity = makeUniqueNoThrow<ClockSettingsActivity>(renderer, mappedInput);
+        if (!halClock.isAvailable()) return;
+        activity = makeUniqueNoThrow<ClockSettingsActivity>(renderer, mappedInput);
         break;
       case 3:
         activity = makeUniqueNoThrow<SystemHealthActivity>(renderer, mappedInput);
         break;
     }
   }
-  if (activity) startActivityForResult(std::move(activity), [this](const ActivityResult&) { refreshOverview(); });
+  if (!activity) {
+    LOG_ERR("HUB", "Cannot allocate activity for tab %d, row %d", tab, index);
+    RenderLock lock(*this);
+    GUI.drawPopup(renderer, tr(STR_MEMORY_ERROR));
+    return;
+  }
+  startActivityForResult(std::move(activity), [this](const ActivityResult&) { refreshOverview(); });
 }
 #endif

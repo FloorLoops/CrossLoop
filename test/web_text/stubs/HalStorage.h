@@ -16,6 +16,7 @@ inline int renameFailure = 0;
 inline int renameCalls = 0;
 inline bool failClose = false;
 inline int shortReadAt = -1;
+inline std::string directory;
 }  // namespace fake
 class HalFile {
  public:
@@ -24,7 +25,28 @@ class HalFile {
   explicit operator bool() const { return opened && fake::files.contains(path); }
   size_t size() const { return *this ? fake::files.at(path).size() : 0; }
   size_t position() const { return offset; }
-  bool isDirectory() const { return false; }
+  bool isDirectory() const { return opened && !fake::directory.empty() && path == fake::directory; }
+  HalFile openNextFile() {
+    assert(isDirectory());
+    size_t index = 0;
+    for (const auto& [name, data] : fake::files) {
+      if (!name.starts_with(path + "/") || name.find('/', path.size() + 1) != name.npos) continue;
+      if (index++ == offset) {
+        ++offset;
+        return HalFile(name);
+      }
+    }
+    return {};
+  }
+  size_t getName(char* out, size_t capacity) {
+    const auto name = path.substr(path.rfind('/') + 1);
+    if (capacity > 0) {
+      const size_t size = std::min(name.size(), capacity - 1);
+      std::memcpy(out, name.data(), size);
+      out[size] = 0;
+    }
+    return name.size();
+  }
   bool seek(size_t value) {
     if (!*this) return false;
     offset = value;

@@ -8,7 +8,6 @@
 #include <cstdlib>
 
 #include "CrossPointSettings.h"
-#include "TextWebActivity.h"
 #include "WifiSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -217,8 +216,7 @@ void WeatherActivity::activateIndex(int index) {
                                                                         : StrId::STR_TICK_SETTINGS_FAILED);
       break;
     case 7:
-      if (auto browser = makeUniqueNoThrow<TextWebActivity>(renderer, mappedInput, "https://open-meteo.com/en/licence"))
-        startActivityForResult(std::move(browser), nullptr);
+      menu(StrId::STR_WEATHER_SOURCE);
       break;
   }
 }

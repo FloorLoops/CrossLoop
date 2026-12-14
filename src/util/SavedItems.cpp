@@ -1,11 +1,12 @@
 #include "SavedItems.h"
 
-#include <HalMemory.h>
 #include <HalStorage.h>
+#include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 #include <cstring>
-#include <new>
+#include <string_view>
 
 #include "RecoverableFile.h"
 #include "network/WebUrl.h"
@@ -47,36 +48,6 @@ bool cleanText(const char* text, size_t capacity) {
   }
   return true;
 }
-bool read(const char* path, Table* output) {
-  auto file = Storage.open(path);
-  uint8_t header[HEADER_BYTES]{};
-  if (!file || file.isDirectory() || file.read(header, sizeof(header)) != sizeof(header) ||
-      memcmp(header, MAGIC, sizeof(MAGIC)) || header[10] || header[11])
-    return false;
-  const unsigned count = header[8] | (unsigned(header[9]) << 8);
-  if (count > CAPACITY || file.size() != HEADER_BYTES + count * sizeof(Entry)) return false;
-  // Validation during publication must reject the same records as loading.
-  auto scratch = output ? HalMemory::PsramBuffer{} : HalMemory::allocatePsram(sizeof(Table));
-  if (!output) {
-    if (!scratch) return false;
-    output = new (scratch.get()) Table;
-  }
-  uint32_t hash = hashBytes(2166136261u, header, 12);
-  for (unsigned i = 0; i < count; ++i) {
-    auto& entry = output->entries[i];
-    if (file.read(&entry, sizeof(entry)) != sizeof(entry) || !validEntry(entry)) return false;
-    hash = hashBytes(hash, &entry, sizeof(entry));
-    for (unsigned j = 0; j < i; ++j)
-      if (output->entries[j].kind == entry.kind && !strcmp(output->entries[j].target, entry.target)) return false;
-  }
-  const uint32_t expected =
-      uint32_t(header[12]) | (uint32_t(header[13]) << 8) | (uint32_t(header[14]) << 16) | (uint32_t(header[15]) << 24);
-  if (hash != expected) return false;
-  if (output) output->count = static_cast<uint16_t>(count);
-  return true;
-}
-}  // namespace
-
 bool validEntry(const Entry& entry) {
   if (!cleanText(entry.title, sizeof(entry.title)) || !cleanText(entry.target, sizeof(entry.target)) ||
       !entry.title[0] || !entry.target[0])
@@ -87,96 +58,214 @@ bool validEntry(const Entry& entry) {
   return path != "/" && path.find("/../") == path.npos && !path.ends_with("/..") && path.find("/./") == path.npos &&
          !path.ends_with("/.");
 }
-int find(const Table& table, Kind kind, std::string_view target) {
-  if (table.count > CAPACITY) return -1;
-  for (unsigned i = 0; i < table.count; ++i)
-    if (table.entries[i].kind == kind && target == table.entries[i].target) return static_cast<int>(i);
-  return -1;
+constexpr uint32_t HASH_SEED = 2166136261u;
+enum class ReadStatus { Missing, Invalid, Error, Valid };
+
+// Keep only two disk rows and the hashes needed for duplicate detection.
+// The X3 has no PSRAM. A full pair of CLSAVE1 tables would require over 70 KiB.
+struct Workspace {
+  Entry row;
+  Entry other;
+  uint32_t targets[CAPACITY]{};
+};
+static_assert(sizeof(Workspace) <= 2400);
+struct Scan {
+  Listing* listing = nullptr;
+  Entry* selected = nullptr;
+  unsigned index = 0;
+  Kind kind = Kind::Book;
+  const char* target = nullptr;
+  int found = -1;
+  bool archived = false;
+  unsigned count = 0;
+  uint32_t checksum = 0;
+  const char* source = nullptr;
+};
+
+std::unique_ptr<Workspace> allocateWorkspace() {
+  auto memory = makeUniqueNoThrow<Workspace>();
+  if (!memory) LOG_ERR("SAVED", "Cannot allocate %u bytes", static_cast<unsigned>(sizeof(Workspace)));
+  return memory;
 }
-bool put(Table& table, Kind kind, std::string_view title, std::string_view target) {
-  if (table.count > CAPACITY || target.empty() || target.size() > 1024 || target.find('\0') != target.npos ||
-      title.find('\0') != title.npos)
-    return false;
-  auto scratch = HalMemory::allocatePsram(sizeof(Entry));
-  if (!scratch) return false;
-  auto& entry = *new (scratch.get()) Entry;
-  entry.kind = kind;
-  if (title.empty()) title = target;
-  size_t length = std::min(title.size(), sizeof(entry.title) - 1);
-  if (length < title.size())
-    while (length && (static_cast<unsigned char>(title[length]) & 0xc0) == 0x80) --length;
-  memcpy(entry.title, title.data(), length);
-  memcpy(entry.target, target.data(), target.size());
-  if (!validEntry(entry)) return false;
-  const int existing = find(table, kind, target);
-  if (existing >= 0)
-    table.entries[existing] = entry;
-  else {
-    if (table.count == CAPACITY) return false;
-    table.entries[table.count++] = entry;
+
+void shorten(char* output, size_t capacity, std::string_view text) {
+  size_t length = std::min(text.size(), capacity - 1);
+  if (length < text.size())
+    while (length && (static_cast<unsigned char>(text[length]) & 0xc0) == 0x80) --length;
+  memcpy(output, text.data(), length);
+  output[length] = 0;
+}
+
+ReadStatus scan(const char* path, Workspace& work, Scan& result) {
+  result.found = -1;
+  result.archived = false;
+  result.count = 0;
+  result.checksum = 0;
+  result.source = nullptr;
+  auto file = Storage.open(path);
+  if (!file) return Storage.exists(path) ? ReadStatus::Error : ReadStatus::Missing;
+  if (file.isDirectory()) return ReadStatus::Error;
+  uint8_t header[HEADER_BYTES]{};
+  if (file.size() < sizeof(header)) return ReadStatus::Invalid;
+  if (file.read(header, sizeof(header)) != sizeof(header)) return ReadStatus::Error;
+  if (memcmp(header, MAGIC, sizeof(MAGIC)) || header[10] || header[11]) return ReadStatus::Invalid;
+  const unsigned count = header[8] | (unsigned(header[9]) << 8);
+  if (count > CAPACITY || file.size() != HEADER_BYTES + count * sizeof(Entry)) return ReadStatus::Invalid;
+  uint32_t checksum = hashBytes(HASH_SEED, header, 12);
+  for (unsigned i = 0; i < count; ++i) {
+    auto& row = work.row;
+    if (file.read(&row, sizeof(row)) != sizeof(row)) return ReadStatus::Error;
+    if (!validEntry(row)) return ReadStatus::Invalid;
+    checksum = hashBytes(checksum, &row, sizeof(row));
+    work.targets[i] = hashBytes(HASH_SEED, row.target, strlen(row.target));
+    for (unsigned j = 0; j < i; ++j) {
+      if (work.targets[i] != work.targets[j]) continue;
+      if (!file.seek(HEADER_BYTES + j * sizeof(Entry)) || file.read(&work.other, sizeof(Entry)) != sizeof(Entry) ||
+          !file.seek(HEADER_BYTES + (i + 1) * sizeof(Entry)))
+        return ReadStatus::Error;
+      if (row.kind == work.other.kind && !strncmp(row.target, work.other.target, sizeof(row.target)))
+        return ReadStatus::Invalid;
+    }
+    if (row.kind == Kind::Web) result.archived = true;
+    if (result.listing) {
+      auto& summary = result.listing->rows[i];
+      summary.kind = row.kind;
+      memcpy(summary.title, row.title, sizeof(summary.title));
+      shorten(summary.hint, sizeof(summary.hint), row.target);
+    }
+    if (result.selected && result.index == i) *result.selected = row;
+    if (result.target && result.kind == row.kind && !strcmp(result.target, row.target)) result.found = i;
   }
-  return true;
+  const uint32_t expected =
+      uint32_t(header[12]) | (uint32_t(header[13]) << 8) | (uint32_t(header[14]) << 16) | (uint32_t(header[15]) << 24);
+  if (checksum != expected) return ReadStatus::Invalid;
+  result.count = count;
+  result.checksum = checksum;
+  result.source = path;
+  return ReadStatus::Valid;
 }
-bool erase(Table& table, size_t index) {
-  if (table.count > CAPACITY || index >= table.count) return false;
-  for (size_t i = index; i + 1 < table.count; ++i) table.entries[i] = table.entries[i + 1];
-  table.entries[--table.count] = {};
-  return true;
+
+bool current(Workspace& work, Scan& result) {
+  const auto primary = scan(PATH, work, result);
+  if (primary == ReadStatus::Valid) return true;
+  // An I/O failure must not make an older backup look like a new current generation.
+  if (primary == ReadStatus::Error) return false;
+  const auto backup = scan(BACKUP, work, result);
+  return backup == ReadStatus::Valid || (primary == ReadStatus::Missing && backup == ReadStatus::Missing);
 }
-bool load(Table& table) {
-  table.count = 0;
-  if (read(PATH, &table) || read(BACKUP, &table)) return true;
-  table.count = 0;
-  return !Storage.exists(PATH) && !Storage.exists(BACKUP);
-}
-bool save(const Table& table) {
-  if (table.count > CAPACITY) return false;
-  for (unsigned i = 0; i < table.count; ++i) {
-    if (!validEntry(table.entries[i]) || find(table, table.entries[i].kind, table.entries[i].target) != int(i))
+
+bool writeChanges(Workspace& work, const Scan& original, const Entry* added) {
+  auto stale = Storage.open(TEMP);
+  if (stale && (stale.isDirectory() || !stale.close())) return false;
+  HalFile input;
+  uint8_t header[HEADER_BYTES]{};
+  uint32_t sourceHash = 0;
+  if (original.source) {
+    input = Storage.open(original.source);
+    if (!input || input.isDirectory() || input.size() != HEADER_BYTES + original.count * sizeof(Entry) ||
+        input.read(header, sizeof(header)) != sizeof(header))
       return false;
+    sourceHash = hashBytes(HASH_SEED, header, 12);
   }
-  const bool primaryValid = read(PATH, nullptr);
-  if (!primaryValid && !read(BACKUP, nullptr) && (Storage.exists(PATH) || Storage.exists(BACKUP))) return false;
-  auto previous = Storage.open(TEMP);
-  if (previous && previous.isDirectory()) return false;
-  if (previous) previous.close();
   HalFile file;
   if (!Storage.openFileForWrite("SAVED", TEMP, file)) return false;
-  uint8_t header[HEADER_BYTES]{};
   memcpy(header, MAGIC, sizeof(MAGIC));
-  header[8] = static_cast<uint8_t>(table.count);
-  header[9] = static_cast<uint8_t>(table.count >> 8);
-  uint32_t hash = hashBytes(2166136261u, header, 12);
-  hash = hashBytes(hash, table.entries, table.count * sizeof(Entry));
-  for (unsigned i = 0; i < 4; ++i) header[12 + i] = static_cast<uint8_t>(hash >> (8 * i));
+  header[8] = static_cast<uint8_t>(added ? original.count + 1 : original.count - 1);
+  uint32_t hash = hashBytes(HASH_SEED, header, 12);
   bool ok = file.write(header, sizeof(header)) == sizeof(header);
-  const size_t bytes = table.count * sizeof(Entry);
-  if (ok && bytes) ok = file.write(table.entries, bytes) == bytes;
+  for (unsigned i = 0; ok && i < original.count; ++i) {
+    if (input.read(&work.row, sizeof(Entry)) != sizeof(Entry)) {
+      ok = false;
+      break;
+    }
+    sourceHash = hashBytes(sourceHash, &work.row, sizeof(Entry));
+    if (static_cast<int>(i) == original.found) continue;
+    hash = hashBytes(hash, &work.row, sizeof(Entry));
+    ok = file.write(&work.row, sizeof(Entry)) == sizeof(Entry);
+  }
+  if (input) ok = input.close() && ok && sourceHash == original.checksum;
+  if (ok && added) {
+    hash = hashBytes(hash, added, sizeof(Entry));
+    ok = file.write(added, sizeof(Entry)) == sizeof(Entry);
+  }
+  for (unsigned i = 0; i < 4; ++i) header[12 + i] = static_cast<uint8_t>(hash >> (8 * i));
+  ok = ok && file.seek(0) && file.write(header, sizeof(header)) == sizeof(header);
   ok = file.close() && ok;
-  ok = ok && read(TEMP, nullptr) && publishRecoverableFile(TEMP, PATH, primaryValid);
+  Scan verified;
+  ok = ok && scan(TEMP, work, verified) == ReadStatus::Valid && verified.checksum == hash &&
+       publishRecoverableFile(TEMP, PATH, original.source == PATH);
   if (!ok) Storage.remove(TEMP);
   return ok;
 }
-bool contains(Kind kind, const char* target) {
-  if (!target) return false;
-  auto memory = HalMemory::allocatePsram(sizeof(Table));
-  if (!memory) return false;
-  auto* table = new (memory.get()) Table;
-  return load(*table) && find(*table, kind, target) >= 0;
+}  // namespace
+
+bool hasArchivedAddresses() {
+  auto work = allocateWorkspace();
+  Scan result;
+  return work && current(*work, result) && result.archived;
 }
-Result toggle(Kind kind, const char* title, const char* target) {
-  if (!target || !title) return Result::Invalid;
-  auto memory = HalMemory::allocatePsram(sizeof(Table));
-  if (!memory) return Result::NoMemory;
-  auto* table = new (memory.get()) Table;
-  if (!load(*table)) return Result::StorageError;
-  const int existing = find(*table, kind, target);
-  if (existing >= 0) {
-    erase(*table, static_cast<size_t>(existing));
-    return save(*table) ? Result::Removed : Result::StorageError;
-  }
-  if (table->count == CAPACITY) return Result::Full;
-  if (!put(*table, kind, title, target)) return Result::Invalid;
-  return save(*table) ? Result::Saved : Result::StorageError;
+
+bool load(Listing& listing) {
+  listing.count = 0;
+  listing.checksum = 0;
+  auto work = allocateWorkspace();
+  Scan result;
+  result.listing = &listing;
+  if (!work || !current(*work, result)) return false;
+  listing.count = result.count;
+  listing.checksum = result.checksum;
+  return true;
+}
+
+bool resolve(const Listing& listing, unsigned index, Entry& output) {
+  if (index >= listing.count || index >= CAPACITY) return false;
+  auto work = allocateWorkspace();
+  Scan result;
+  result.selected = &output;
+  result.index = index;
+  return work && current(*work, result) && result.count == listing.count && result.checksum == listing.checksum &&
+         listing.rows[index].kind == output.kind;
+}
+
+PinState state(Kind kind, const char* target) {
+  if (!target || !*target) return PinState::Unavailable;
+  auto work = allocateWorkspace();
+  Scan result;
+  result.kind = kind;
+  result.target = target;
+  if (!work || !current(*work, result)) return PinState::Unavailable;
+  return result.found >= 0 ? PinState::Pinned : PinState::Unpinned;
+}
+
+Result pin(Kind kind, const char* title, const char* target) {
+  if (!title || !target || !*target || strlen(target) > 1024) return Result::Invalid;
+  auto work = allocateWorkspace();
+  if (!work) return Result::NoMemory;
+  Scan original;
+  original.target = target;
+  original.kind = kind;
+  if (!current(*work, original)) return Result::StorageError;
+  if (original.found >= 0) return Result::Saved;
+  if (original.count == CAPACITY) return Result::Full;
+  auto& row = work->other;
+  memset(row.title, 0, sizeof(row.title));
+  memset(row.target, 0, sizeof(row.target));
+  row.kind = kind;
+  shorten(row.title, sizeof(row.title), *title ? title : target);
+  memcpy(row.target, target, strlen(target) + 1);
+  if (!validEntry(row)) return Result::Invalid;
+  return writeChanges(*work, original, &row) ? Result::Saved : Result::StorageError;
+}
+
+Result unpin(Kind kind, const char* target) {
+  if (!target || !*target) return Result::Invalid;
+  auto work = allocateWorkspace();
+  if (!work) return Result::NoMemory;
+  Scan original;
+  original.target = target;
+  original.kind = kind;
+  if (!current(*work, original)) return Result::StorageError;
+  if (original.found < 0) return Result::Invalid;
+  return writeChanges(*work, original, nullptr) ? Result::Removed : Result::StorageError;
 }
 }  // namespace crossloop::saved

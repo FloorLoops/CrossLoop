@@ -298,16 +298,18 @@ void LibraryListActivity::showBookOptions(const int entry) {
     }
   }
 
-  const char* options[] = {tr(STR_OPEN),
-                           tr(STR_BOOK_DETAILS),
-                           tr(STR_DELETE),
-                           tr(STR_LIBRARY_REBUILD),
 #if CROSSLOOP_DREAM_OS
-                           crossloop::saved::contains(crossloop::saved::Kind::Book, path.c_str())
-                               ? tr(STR_DREAM_UNPIN_BOOK)
-                               : tr(STR_DREAM_PIN_BOOK),
+  const auto pinState = crossloop::saved::state(crossloop::saved::Kind::Book, path.c_str());
 #endif
-                           isStoreRow ? tr(STR_REMOVE_FROM_RECENTS) : tr(STR_BOOK_SHOW_GROUPS)};
+  const char* options[] = {
+      tr(STR_OPEN),
+      tr(STR_BOOK_DETAILS),
+      tr(STR_DELETE),
+      tr(STR_LIBRARY_REBUILD),
+#if CROSSLOOP_DREAM_OS
+      pinState == crossloop::saved::PinState::Pinned ? tr(STR_DREAM_UNPIN_BOOK) : tr(STR_DREAM_PIN_BOOK),
+#endif
+      isStoreRow ? tr(STR_REMOVE_FROM_RECENTS) : tr(STR_BOOK_SHOW_GROUPS)};
   const bool extra = isStoreRow || (query.empty() && groupable());
   app.clearTapFlash();
   optionPopup.show(
@@ -317,7 +319,13 @@ void LibraryListActivity::showBookOptions(const int entry) {
           + 1
 #endif
       ,
-      0, [this, path, title, isStoreRow, entry](const int choice) {
+      0,
+      [this, path, title, isStoreRow, entry
+#if CROSSLOOP_DREAM_OS
+       ,
+       pinState
+#endif
+  ](const int choice) {
         swallowHeldReleases();
         switch (choice) {
           case 0:
@@ -335,7 +343,10 @@ void LibraryListActivity::showBookOptions(const int entry) {
           case 4:
 #if CROSSLOOP_DREAM_OS
           {
-            const auto saved = crossloop::saved::toggle(crossloop::saved::Kind::Book, title.c_str(), path.c_str());
+            using namespace crossloop::saved;
+            const auto saved = pinState == PinState::Pinned     ? unpin(Kind::Book, path.c_str())
+                               : pinState == PinState::Unpinned ? pin(Kind::Book, title.c_str(), path.c_str())
+                                                                : Result::StorageError;
             if (saved != crossloop::saved::Result::Saved && saved != crossloop::saved::Result::Removed) {
               RenderLock lock(*this);
               GUI.drawPopup(renderer, saved == crossloop::saved::Result::Full ? tr(STR_DREAM_SAVED_FULL)

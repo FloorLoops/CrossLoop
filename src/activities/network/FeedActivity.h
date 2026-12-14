@@ -17,7 +17,9 @@ class FeedActivity final : public UiListActivity {
   bool preventAutoSleep() override { return download.running(); }
 
  private:
-  enum class Screen { Home, Articles, Busy };
+  enum class Screen { Home, Articles, Syncing, FetchingArticle };
+  enum class Request { Refresh, Article };
+  bool busy() const { return screen == Screen::Syncing || screen == Screen::FetchingArticle; }
   int listCount() const override { return count; }
   const char* headerTitle() const override;
   void buildScreen(UiScreen& view) override;
@@ -27,8 +29,12 @@ class FeedActivity final : public UiListActivity {
   void menu();
   void articles(unsigned first = 0);
   void editFeed(unsigned index);
-  void connect();
-  void beginSync();
+  void connect(Request request);
+  void beginRequest(Request request);
+  void selectArticle();
+  void openArticle(const std::string& key);
+  void finishArticle();
+  bool fetch(const std::string& url, Screen operation);
   bool fetchNext();
   void done();
   void fail(StrId reason);

@@ -33,6 +33,12 @@ void check(bool value, const char* description) {
 }
 int main() {
   Version v;
+  check(std::string_view(model) == (FREEINK_X3_TEST ? "x3" : "x4pro"), "dedicated model");
+  if (EXPECT_TESTING) {
+    check(std::string_view(version) == "0.9.0-rc.8", "default test version");
+    check(newerRelease(version, "0.9.0-rc.7"), "newer than previous X4 Pro release");
+    check(newerRelease(version, "0.9.0-rc.4"), "newer than previous X3 release");
+  }
   check(parseVersion("0.9.0-rc.2", v, true) && v.releaseCandidate == 2, "RC parsed");
   check(parseVersion("1.0.0", v, true) && v.releaseCandidate == 0, "stable parsed");
   for (auto bad : {"", "1.2", "1.2.3.4", "01.2.3", "+1.2.3", "1.2.3-rc.0",
@@ -141,7 +147,8 @@ def run_host():
         for model in ("x3", "x4pro"):
             for testing in (False, True):
                 exe = temp / f"{model}-{testing}.exe"
-                flags = [f"FREEINK_DEVICE_X4PRO={int(model == 'x4pro')}", f"EXPECT_TESTING={int(testing)}"]
+                flags = [f"FREEINK_DEVICE_{model.upper()}=1", f"EXPECT_TESTING={int(testing)}"]
+                flags.append(f"FREEINK_X3_TEST={int(model == 'x3')}")
                 if not testing:
                     flags.append('CROSSLOOP_RELEASE_VERSION="1.0.0"')
                 if msvc:

@@ -139,7 +139,7 @@ VerifiedDownload::Result VerifiedDownload::download() {
     const auto client = esp_http_client_init(config.get());
     if (!client) return Result::Memory;
     ScopedCleanup cleanup{[client] { esp_http_client_cleanup(client); }};
-    esp_http_client_set_header(client, "User-Agent", "CrossLoop/0.9 TextWeb");
+    esp_http_client_set_header(client, "User-Agent", "CrossLoop/0.9");
     esp_http_client_set_header(client, "Accept-Encoding", "identity");
     esp_http_client_set_header(client, "Connection", "close");
     if (!token.empty()) {
@@ -167,7 +167,7 @@ VerifiedDownload::Result VerifiedDownload::download() {
     if (!Storage.openFileForWrite("CLNET", path, output)) return Result::StorageError;
     bool keep = false;
     ScopedCleanup fileCleanup{[&] {
-      output.close();
+      if (output) output.close();
       if (!keep) Storage.remove(path.c_str());
     }};
     size_t bytes = 0;

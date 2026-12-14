@@ -17,15 +17,17 @@ W/sA8jXb+BU2gqnD0GzonxDAyJYBxr+jpvvhgjnuP16uqqpETA0gDx/uQg==
 -----END PUBLIC KEY-----
 )PEM";
 
-#if FREEINK_DEVICE_X4PRO
+#if FREEINK_DEVICE_X4PRO && !FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4
 #define PERSONAL_RELEASE_MODEL "x4pro"
-#else
+#elif FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4 && !FREEINK_DEVICE_X4PRO
 #define PERSONAL_RELEASE_MODEL "x3"
+#else
+#error "A CrossLoop release requires exactly one dedicated X3 or X4 Pro profile."
 #endif
 inline constexpr char model[] = PERSONAL_RELEASE_MODEL;
 inline constexpr char identityPrefix[] = "!XTEINK-PERSONAL-BUILD:" PERSONAL_RELEASE_MODEL ":";
 #ifndef CROSSLOOP_RELEASE_VERSION
-#define CROSSLOOP_RELEASE_VERSION "0.9.0-rc.5"
+#define CROSSLOOP_RELEASE_VERSION "0.9.0-rc.8"
 #endif
 inline constexpr char buildIdentity[] = "!XTEINK-PERSONAL-BUILD:" PERSONAL_RELEASE_MODEL ":" CROSSLOOP_RELEASE_VERSION;
 inline constexpr const char* version = buildIdentity + sizeof(identityPrefix) - 1;

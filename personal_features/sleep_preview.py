@@ -10,7 +10,7 @@ from urllib.request import Request, build_opener
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from browser import HttpsRedirect, https_url
+from offline_documents import HttpsRedirect, https_url
 from ticktick import HEIGHT, PANEL_SIZES, WIDTH, bmp_bytes, fit, render, select_tasks, write_snapshot
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ticktick.json"

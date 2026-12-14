@@ -6,11 +6,14 @@
 namespace crossloop::calendar {
 bool IcalReader::open(const char* path) {
   close();
-  at = size = used = 0;
   first = true;
   failed = false;
   file = Storage.open(path);
-  return file && !file.isDirectory() && file.size() <= 2 * 1024 * 1024;
+  if (!file || file.isDirectory() || file.size() > 2 * 1024 * 1024) {
+    close();
+    return false;
+  }
+  return true;
 }
 int IcalReader::peek() {
   if (at == size) {

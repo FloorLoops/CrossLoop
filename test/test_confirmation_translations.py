@@ -46,7 +46,8 @@ class ConfirmationTranslationsTest(unittest.TestCase):
         ):
             with self.subTest(filename=filename):
                 text = (ROOT / filename).read_text()
-                normalized = " ".join(text.split())
+                constructor = "makeUniqueNoThrow<ConfirmationActivity>("
+                normalized = " ".join(text.split()).replace(constructor + " ", constructor)
                 self.assertIn(
                     f"makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr({key}),",
                     normalized,

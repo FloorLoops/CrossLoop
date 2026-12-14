@@ -25,14 +25,12 @@
 #include "RecentBooksStore.h"
 #include "util/BookDetails.h"
 #if FREEINK_DEVICE_X4PRO || (FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4)
-#include "activities/network/TextWebActivity.h"
-#if CROSSLOOP_NETSURF_PROBE
-#include "activities/network/NativeBrowserActivity.h"
 #if CROSSLOOP_DREAM_OS
 #include "CrossLoopHubActivity.h"
-#endif
-#endif
+#else
 #include "activities/network/TickTickActivity.h"
+#endif
+#include "activities/network/SavedPagesActivity.h"
 #include "activities/util/BmpViewerActivity.h"
 #endif
 #include "components/UITheme.h"
@@ -41,7 +39,7 @@
 int HomeActivity::getMenuItemCount() const {
   int count = 4;  // File Browser, Library, File transfer, Settings
 #if FREEINK_DEVICE_X4PRO || (FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4)
-  count += 2;  // TickTick and Read Later
+  count += 2;  // Apps and offline saved pages
 #endif
   if (!recentBooks.empty()) {
     count += recentBooks.size();
@@ -370,11 +368,7 @@ void HomeActivity::loop() {
         break;
       }
       case HomeMenuItem::READ_LATER: {
-#if CROSSLOOP_NETSURF_PROBE
-        auto activity = makeUniqueNoThrow<NativeBrowserActivity>(renderer, mappedInput);
-#else
-        auto activity = makeUniqueNoThrow<TextWebActivity>(renderer, mappedInput);
-#endif
+        auto activity = makeUniqueNoThrow<SavedPagesActivity>(renderer, mappedInput);
         if (activity) startActivityForResult(std::move(activity), nullptr);
         break;
       }
@@ -586,11 +580,7 @@ void HomeActivity::render(RenderLock&&) {
   menuItems.push_back(tr(STR_PERSONAL_SLEEP_TICKTICK));
 #endif
   menuIcons.push_back(Bookmark);
-#if CROSSLOOP_NETSURF_PROBE
-  menuItems.push_back(tr(STR_NATIVE_BROWSER));
-#else
-  menuItems.push_back(tr(STR_TEXT_WEB));
-#endif
+  menuItems.push_back(tr(STR_WEB_SAVED));
   menuIcons.push_back(Book);
 #endif
 

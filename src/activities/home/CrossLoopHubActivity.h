@@ -21,7 +21,6 @@ class CrossLoopHubActivity final : public UiTabListActivity {
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int index) override;
   void refreshOverview();
-  void openBrowser(const std::string& url = {});
   int tab = 0;
   char overview[112]{};
   freeink::ui::ListItem rows[6]{};

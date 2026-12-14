@@ -61,10 +61,8 @@ bool openStoredPage(const std::string& key, HalFile& file, char* url, PageMetada
 }
 struct ImportContext {
   HalFile output;
-  std::string base;
-  PageLink link;
+  char url[MAX_URL + 1]{};
   uint32_t textBytes = 0;
-  uint32_t links = 0;
 };
 bool writeText(void* context, const char* text, size_t length) {
   auto& state = *static_cast<ImportContext*>(context);
@@ -72,26 +70,43 @@ bool writeText(void* context, const char* text, size_t length) {
   state.textBytes += static_cast<uint32_t>(length);
   return true;
 }
-bool writeLink(void* context, const char* target, const char* label) {
-  auto& state = *static_cast<ImportContext*>(context);
-  if (state.links >= MAX_LINKS) return false;
-  const auto resolved = resolveUrl(state.base, target);
-  state.link = {};
-  snprintf(state.link.url, sizeof(state.link.url), "%s", resolved.c_str());
-  snprintf(state.link.label, sizeof(state.link.label), "%s", label);
-  const size_t textPosition = state.output.position();
-  uint8_t markerOffset[4];
-  put32(markerOffset, state.textBytes);  // Parser flushed through the marker's separator.
-  if (!state.output.seek(HEADER_BYTES + state.links * LINK_BYTES) ||
-      state.output.write(state.link.url, sizeof(state.link.url)) != sizeof(state.link.url) ||
-      state.output.write(state.link.label, sizeof(state.link.label)) != sizeof(state.link.label) ||
-      state.output.write(markerOffset, sizeof(markerOffset)) != sizeof(markerOffset) ||
-      !state.output.seek(textPosition))
-    return false;
-  ++state.links;
+}  // namespace
+
+bool listPageKeys(PageKeys& keys, unsigned first) {
+  keys.count = 0;
+  keys.more = false;
+  auto directory = Storage.open(CACHE_DIRECTORY);
+  if (!directory) return !Storage.exists(CACHE_DIRECTORY);
+  if (!directory.isDirectory()) return false;
+  for (auto file = directory.openNextFile(); file; file = directory.openNextFile()) {
+    if (file.isDirectory()) continue;
+    char name[48]{};
+    file.getName(name, sizeof(name));
+    const auto length = strlen(name);
+    if (!((length == 36 && !strcmp(name + 32, ".web")) || (length == 40 && !strcmp(name + 32, ".web.bak")))) continue;
+    name[32] = 0;
+    if (strspn(name, "0123456789abcdef") != 32) continue;
+    // The primary owns the slot even when the backup is the readable copy.
+    // A backup without a primary still appears. Decide before skipping rows
+    // so a pair split across directory windows cannot consume two slots.
+    if (length == 40) {
+      const auto path = pagePath(name);
+      auto primary = Storage.open(path.c_str());
+      if (!primary && Storage.exists(path.c_str())) return false;
+      if (primary && !primary.isDirectory()) continue;
+    }
+    if (first) {
+      --first;
+      continue;
+    }
+    if (keys.count == MAX_PAGES) {
+      keys.more = true;
+      break;
+    }
+    memcpy(keys.values[keys.count++], name, 33);
+  }
   return true;
 }
-}  // namespace
 
 std::string pageKey(const std::string& url) {
   MD5Builder digest;
@@ -117,34 +132,6 @@ bool openPageFile(const std::string& key, HalFile& file, PageInfo& info) {
   info.linkBytes = metadata.linkBytes;
   return true;
 }
-namespace {
-bool readLinkRecord(HalFile& file, unsigned links, unsigned stride, uint32_t textBytes, unsigned index,
-                    PageLink& link) {
-  link.textOffset = UINT32_MAX;
-  if (!file || index >= links || !file.seek(HEADER_BYTES + index * stride) ||
-      file.read(link.url, sizeof(link.url)) != sizeof(link.url) ||
-      file.read(link.label, sizeof(link.label)) != sizeof(link.label))
-    return false;
-  if (stride == LINK_BYTES) {
-    uint8_t markerOffset[4];
-    if (file.read(markerOffset, sizeof(markerOffset)) != sizeof(markerOffset)) return false;
-    link.textOffset = get32(markerOffset);
-    if (link.textOffset >= textBytes) return false;
-  }
-  link.url[1024] = link.label[127] = 0;
-  return validUrl(link.url);
-}
-}  // namespace
-bool readPageLink(const std::string& key, unsigned index, PageLink& link) {
-  PageMetadata info{};
-  HalFile file;
-  return openStoredPage(key, file, link.url, info) &&
-         readLinkRecord(file, info.links, info.linkBytes, info.textBytes, index, link);
-}
-bool readPageLink(HalFile& file, const PageInfo& info, unsigned index, PageLink& link) {
-  return readLinkRecord(file, info.links, info.linkBytes, info.textBytes, index, link);
-}
-
 bool importPage(const std::string& rawPath, const std::string& url, bool plainText, std::string& key) {
   if (!validUrl(url) || !Storage.ensureDirectoryExists(CACHE_DIRECTORY)) return false;
   auto input = Storage.open(rawPath.c_str());
@@ -152,18 +139,17 @@ bool importPage(const std::string& rawPath, const std::string& url, bool plainTe
   auto context = makeUniqueNoThrow<ImportContext>();
   auto buffer = makeUniqueNoThrow<char[]>(1024);
   if (!context || !buffer) return false;
-  auto parser = makeUniqueNoThrow<WebTextStream>(WebTextStream::Sink{context.get(), writeText, writeLink}, plainText);
+  auto parser = makeUniqueNoThrow<WebTextStream>(WebTextStream::Sink{context.get(), writeText}, plainText);
   if (!parser) return false;
   const std::string nextKey = pageKey(url);
   const std::string destination = pagePath(nextKey);
   const std::string temporary = destination + ".part";
-  context->base = url;
   if (!Storage.openFileForWrite("WEB", temporary, context->output)) return false;
   ScopedCleanup cleanup{[&] {
     if (context->output) context->output.close();
     Storage.remove(temporary.c_str());
   }};
-  // Reserve the fixed link index on SD; no in-memory page or link vector.
+  // Preserve the CLWEB02 body offset for existing readers. No new link records are written.
   for (size_t remaining = BODY_OFFSET; remaining;) {
     const size_t count = std::min(remaining, size_t{1024});
     if (context->output.write(buffer.get(), count) != count) return false;
@@ -178,19 +164,16 @@ bool importPage(const std::string& rawPath, const std::string& url, bool plainTe
   uint8_t header[32]{};
   memcpy(header, MAGIC, sizeof(MAGIC));
   put32(header + 8, context->textBytes);
-  put32(header + 12, context->links);
   const int64_t now = time(nullptr);
   put32(header + 16, static_cast<uint32_t>(now));
   put32(header + 20, static_cast<uint32_t>(now >> 32));
   if (!context->output.seek(0) || context->output.write(header, sizeof(header)) != sizeof(header)) return false;
-  context->link = {};
-  snprintf(context->link.url, sizeof(context->link.url), "%s", url.c_str());
-  if (context->output.write(context->link.url, sizeof(context->link.url)) != sizeof(context->link.url) ||
-      !context->output.close())
+  memcpy(context->url, url.data(), url.size());
+  if (context->output.write(context->url, sizeof(context->url)) != sizeof(context->url) || !context->output.close())
     return false;
   auto previous = Storage.open(destination.c_str());
   PageMetadata metadata{};
-  const bool primaryValid = previous && readHeader(previous, context->link.url, metadata);
+  const bool primaryValid = previous && readHeader(previous, context->url, metadata);
   if (previous) previous.close();
   if (!publishRecoverableFile(temporary, destination, primaryValid)) return false;
   key = nextKey;

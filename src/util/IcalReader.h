@@ -16,7 +16,10 @@ class IcalReader {
   LineResult next();
   char* text() { return line; }
   size_t length() const { return used; }
-  void close() { file.close(); }
+  void close() {
+    if (file) file.close();
+    at = size = used = 0;
+  }
 
  private:
   int peek();

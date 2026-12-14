@@ -5,14 +5,18 @@ param(
 
     [string] $GitDirectory,
 
+    [string] $BuildPythonPath,
+    [string] $CorePath,
+
     [ValidateSet('x4pro', 'x3')]
     [string] $Device = 'x4pro'
 )
 
 $ErrorActionPreference = 'Stop'
 $buildWorkspace = Split-Path -Parent $PSScriptRoot
-$buildPython = Join-Path $buildWorkspace 'x4-build-tools\Scripts\python.exe'
-$environment = @{ x4pro = 'x4pro-gh_release'; x3 = 'x3-personal' }[$Device]
+$buildPython = if ($BuildPythonPath) { $BuildPythonPath } else { Join-Path $buildWorkspace 'x4-build-tools\Scripts\python.exe' }
+if (-not $CorePath) { $CorePath = Join-Path $buildWorkspace 'x4-pio-core' }
+$environment = @{ x4pro = 'crossloop-x4pro'; x3 = 'crossloop-x3' }[$Device]
 
 if (-not (Test-Path -LiteralPath $buildPython -PathType Leaf)) {
     throw 'The local build environment is missing. See FORK.md for setup.'
@@ -24,7 +28,7 @@ $previousGitConfig = $env:GIT_CONFIG_PARAMETERS
 $previousPath = $env:Path
 $previousPythonUtf8 = $env:PYTHONUTF8
 try {
-    $env:PLATFORMIO_CORE_DIR = Join-Path $buildWorkspace 'x4-pio-core'
+    $env:PLATFORMIO_CORE_DIR = $CorePath
     $env:PLATFORMIO_SETTING_ENABLE_TELEMETRY = 'no'
     # The upstream asset generator reports language names in several scripts.
     $env:PYTHONUTF8 = '1'

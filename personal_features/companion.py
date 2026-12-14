@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from browser import MAX_RESPONSE, PAGE_ID, document, extract, https_url
+from offline_documents import MAX_RESPONSE, PAGE_ID, document, extract, https_url
 from sleep_preview import daily_preview, folder_image, today_preview, word_from_bank
 from ticktick import PANEL_SIZES, bmp_bytes, render, select_tasks
 
@@ -182,7 +182,7 @@ def add_feed(pages, path):
 
 def stage_offline(directory, pages, snapshots):
     if not pages:
-        raise ValueError("Cache contains no saved Text Web pages")
+        raise ValueError("No saved pages or imported articles were found")
     if directory.exists():
         raise FileExistsError(f"Choose a new staging directory: {directory}")
     directory.parent.mkdir(parents=True, exist_ok=True)

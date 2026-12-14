@@ -8,12 +8,11 @@
 #include "activities/Activity.h"
 #include "components/UiAppHost.h"
 
-// Web pages have their own visible Links/Back/Next controls. Book navigation,
-// profiles and remembered-book state are not changed by reading a saved page.
-class WebReaderActivity final : public Activity, private UiAppHost {
+// This reader only opens validated local cache keys. Legacy link markers are plain text.
+class SavedPageReaderActivity final : public Activity, private UiAppHost {
  public:
-  WebReaderActivity(GfxRenderer& renderer, MappedInputManager& input, std::string pageKey)
-      : Activity("WebReader", renderer, input), UiAppHost(renderer), key(std::move(pageKey)) {}
+  SavedPageReaderActivity(GfxRenderer& renderer, MappedInputManager& input, std::string pageKey)
+      : Activity("SavedPageReader", renderer, input), UiAppHost(renderer), key(std::move(pageKey)) {}
   void onEnter() override;
   void onExit() override;
   void loop() override;
@@ -32,7 +31,7 @@ class WebReaderActivity final : public Activity, private UiAppHost {
 
   std::string key;
   HalFile file;
-  char text[8193]{};
+  char text[4097]{};
   std::array<Line, 64> lines{};
   std::array<uint32_t, 1024> offsets{};
   uint16_t currentPage = 0;
@@ -40,7 +39,5 @@ class WebReaderActivity final : public Activity, private UiAppHost {
   uint32_t nextOffset = 0;
   uint32_t textBytes = 0;
   uint32_t bodyOffset = 0;
-  std::array<uint32_t, 32> linkOffsets{};
-  uint8_t linkCount = 0;
   bool failed = false;
 };

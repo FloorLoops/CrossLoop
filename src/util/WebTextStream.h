@@ -3,7 +3,6 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <string_view>
 
@@ -14,7 +13,6 @@ class WebTextStream final {
   struct Sink {
     void* context;
     bool (*text)(void*, const char*, size_t);
-    bool (*link)(void*, const char*, const char*);
   };
   explicit WebTextStream(Sink sink, bool plain = false) : sink(sink), plain(plain) {}
   bool feed(const char* data, size_t length) {
@@ -27,7 +25,6 @@ class WebTextStream final {
     if (inEntity && !emitEntity(false)) return false;
     return flush();
   }
-  size_t links() const { return linkCount; }
 
  private:
   bool flush() {
@@ -45,10 +42,6 @@ class WebTextStream final {
     if (outputLength == sizeof(output) && !flush()) return false;
     output[outputLength++] = c;
     last = c;
-    if (href[0] && anchorLength + 1 < sizeof(anchor)) {
-      anchor[anchorLength++] = c == '\n' ? ' ' : c;
-      anchor[anchorLength] = 0;
-    }
     return true;
   }
   bool emitEntity(bool terminated) {
@@ -112,7 +105,6 @@ class WebTextStream final {
   }
   static bool isSpace(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
   bool closeTag() {
-    if (overflow) return true;
     tag[tagLength] = 0;
     size_t pos = 0;
     while (pos < tagLength && isSpace(tag[pos])) ++pos;
@@ -133,56 +125,6 @@ class WebTextStream final {
       memcpy(hidden, name.data(), name.size());
       hidden[name.size()] = 0;
       return true;
-    }
-    if (name == "a" && closing) {
-      if (href[0] && linkCount < 32) {
-        // Emit the separator before recording the marker: emit() can collapse it.
-        const size_t labelLength = anchorLength;
-        if (!emit(' ') || !flush()) return false;
-        anchor[labelLength] = 0;
-        if (!sink.link(sink.context, href, anchor[0] ? anchor : href)) return false;
-        ++linkCount;
-        href[0] = 0;
-        char marker[12];
-        const int length = snprintf(marker, sizeof(marker), "[%u]", static_cast<unsigned>(linkCount));
-        for (int i = 0; i < length; ++i)
-          if (!emit(marker[i])) return false;
-      }
-      href[0] = 0;
-    } else if (name == "a" && linkCount < 32) {
-      href[0] = anchor[0] = 0;
-      anchorLength = 0;
-      while (pos < tagLength) {
-        while (pos < tagLength && isSpace(tag[pos])) ++pos;
-        const size_t keyStart = pos;
-        while (pos < tagLength && !isSpace(tag[pos]) && tag[pos] != '=') {
-          tag[pos] = static_cast<char>(std::tolower(static_cast<unsigned char>(tag[pos])));
-          ++pos;
-        }
-        const std::string_view key(tag + keyStart, pos - keyStart);
-        while (pos < tagLength && isSpace(tag[pos])) ++pos;
-        if (pos == tagLength) break;
-        if (tag[pos] != '=') continue;
-        ++pos;
-        while (pos < tagLength && isSpace(tag[pos])) ++pos;
-        const char delimiter = tag[pos] == '"' || tag[pos] == '\'' ? tag[pos++] : 0;
-        const size_t valueStart = pos;
-        while (pos < tagLength && (delimiter ? tag[pos] != delimiter : !isSpace(tag[pos]))) ++pos;
-        const size_t length = pos - valueStart;
-        if (key == "href" && length && length < sizeof(href)) {
-          // The common ampersand entity belongs to URL query separators.
-          size_t out = 0;
-          for (size_t i = valueStart; i < pos; ++i) {
-            if (i + 5 <= pos && std::string_view(tag + i, 5) == "&amp;") {
-              href[out++] = '&';
-              i += 4;
-            } else
-              href[out++] = tag[i];
-          }
-          href[out] = 0;
-        }
-        if (delimiter && pos < tagLength) ++pos;
-      }
     }
     if (name == "p" || name == "div" || name == "br" || name == "li" || name == "tr" || name == "section" ||
         name == "article" || name == "header" || name == "footer" || name == "h1" || name == "h2" || name == "h3" ||
@@ -209,10 +151,8 @@ class WebTextStream final {
         quote = 0;
       else if (!quote && (c == '"' || c == '\''))
         quote = c;
-      if (tagLength + 1 < sizeof(tag))
-        tag[tagLength++] = c;
-      else
-        overflow = true;
+      // Only the tag name matters. Keep tracking quotes across oversized attributes.
+      if (tagLength + 1 < sizeof(tag)) tag[tagLength++] = c;
       if (tagLength == 3 && std::string_view(tag, 3) == "!--") {
         comment = true;
         inTag = false;
@@ -224,7 +164,6 @@ class WebTextStream final {
       inTag = true;
       tagLength = 0;
       quote = 0;
-      overflow = false;
       return true;
     }
     if (hidden[0]) return true;
@@ -251,21 +190,16 @@ class WebTextStream final {
   Sink sink;
   bool plain = false;
   bool inTag = false;
-  bool overflow = false;
   bool inEntity = false;
   bool comment = false;
   unsigned commentDashes = 0;
   char quote = 0;
   char last = '\n';
   char hidden[12]{};
-  char tag[1536]{};
-  char href[1025]{};
-  char anchor[128]{};
+  char tag[64]{};
   char entity[24]{};
   char output[512]{};
   size_t tagLength = 0;
   size_t entityLength = 0;
-  size_t anchorLength = 0;
   size_t outputLength = 0;
-  size_t linkCount = 0;
 };

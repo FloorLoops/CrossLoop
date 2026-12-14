@@ -1,14 +1,9 @@
-"""Turn a public HTTPS page into a bounded document the reader can page through."""
+"""Bounded text extraction for local feed import and approved preview helpers."""
 
-import argparse
-import hashlib
-import json
 import re
-import time
 from html.parser import HTMLParser
-from pathlib import Path
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler
 
 MAX_RESPONSE = 256 * 1024
 MAX_TEXT = 20_000
@@ -107,39 +102,6 @@ def extract(source, url, *, html=True):
     return {"title": title, "text": article, "links": parser.links}
 
 
-def fetch(url):
-    opener = build_opener(HttpsRedirect())
-    request = Request(https_url(url), headers={"Accept": "text/html,text/plain", "User-Agent": "PersonalReader/0.1"})
-    with opener.open(request, timeout=12) as response:
-        kind = response.headers.get_content_type()
-        if kind not in {"text/html", "text/plain", "application/xhtml+xml"}:
-            raise ValueError(f"Unsupported document type: {kind}")
-        body = bytearray()
-        deadline = time.monotonic() + 20
-        while chunk := response.read1(16 * 1024):
-            body.extend(chunk)
-            if len(body) > MAX_RESPONSE:
-                raise ValueError("Page exceeds the network download limit")
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Page download exceeded its time budget")
-        charset = response.headers.get_content_charset() or "utf-8"
-        try:
-            source = body.decode(charset, errors="replace")
-        except LookupError:
-            source = body.decode("utf-8", errors="replace")
-        return extract(source, response.geturl(), html=kind != "text/plain")
-
-
-def cache_page(directory, url, page):
-    directory.mkdir(parents=True, exist_ok=True)
-    page_id = hashlib.sha256(https_url(url).encode()).hexdigest()[:16]
-    target = directory / f"{page_id}.json"
-    temporary = target.with_suffix(".tmp")
-    temporary.write_text(json.dumps(page, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(target)
-    return page_id
-
-
 def document(page):
     lines = []
     for i, url in enumerate(page["links"], 1):
@@ -148,32 +110,3 @@ def document(page):
         lines.append(f"{i}. {short}{'...' if len(encoded) > 96 else ''}")
     links = "\n".join(lines)
     return f'{page["title"]}\n\n{page["text"]}' + (f"\n\nLinks\n{links}\n" if links else "\n")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cache", type=Path, required=True)
-    inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--url")
-    inputs.add_argument("--fixture", type=Path)
-    inputs.add_argument("--follow", nargs=2, metavar=("PAGE_ID", "LINK_NUMBER"))
-    args = parser.parse_args()
-    if args.fixture:
-        url = "https://example.com/fixture"
-        page = extract(args.fixture.read_text(encoding="utf-8"), url)
-    else:
-        url = args.url
-        if args.follow:
-            page_id, number = args.follow
-            if not PAGE_ID.fullmatch(page_id):
-                parser.error("Invalid page ID")
-            links = json.loads((args.cache / f"{page_id}.json").read_text(encoding="utf-8"))["links"]
-            if not number.isdecimal() or not 1 <= int(number) <= len(links):
-                parser.error("Link number out of range")
-            url = links[int(number) - 1]
-        page = fetch(url)
-    print(cache_page(args.cache, url, page))
-
-
-if __name__ == "__main__":
-    main()

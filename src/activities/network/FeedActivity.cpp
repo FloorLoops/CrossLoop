@@ -6,8 +6,9 @@
 #include <WiFi.h>
 
 #include <algorithm>
+#include <cstring>
 
-#include "TextWebActivity.h"
+#include "SavedPageReaderActivity.h"
 #include "WifiSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -15,10 +16,12 @@
 #include "network/WebUrl.h"
 #include "util/CrossLoopPreferences.h"
 #include "util/FeedParser.h"
+#include "util/WebPageStore.h"
 
 namespace fui = freeink::ui;
 namespace data = crossloop::personal;
 namespace prefs = crossloop::preferences;
+namespace pages = crossloop::web;
 namespace {
 constexpr char RAW_PATH[] = "/.crosspoint/personal/feed.part";
 constexpr unsigned PAGE_ITEMS = 10;
@@ -144,13 +147,13 @@ void FeedActivity::editFeed(unsigned index) {
     menu();
   });
 }
-void FeedActivity::connect() {
-  if (feeds[0].empty()) {
+void FeedActivity::connect(Request request) {
+  if (request == Request::Refresh && feeds[0].empty()) {
     fail(StrId::STR_FEED_HELP);
     return;
   }
   if (WiFi.status() == WL_CONNECTED) {
-    beginSync();
+    beginRequest(request);
     return;
   }
   ownsWifi = ownsWifi || WiFi.getMode() == WIFI_MODE_NULL;
@@ -159,16 +162,20 @@ void FeedActivity::connect() {
     fail(StrId::STR_MEMORY_ERROR);
     return;
   }
-  startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
+  startActivityForResult(std::move(wifi), [this, request](const ActivityResult& result) {
     const auto* connected = std::get_if<WifiResult>(&result.data);
     if (!result.isCancelled && connected && connected->connected)
-      beginSync();
+      beginRequest(request);
     else
       fail(StrId::STR_WIFI_CONN_FAILED);
   });
 }
-void FeedActivity::beginSync() {
+void FeedActivity::beginRequest(Request request) {
   cache.close();
+  if (request == Request::Article) {
+    if (!fetch(item.target, Screen::FetchingArticle)) fail(StrId::STR_MEMORY_ERROR);
+    return;
+  }
   if (!writer.begin(data::Dataset::Feeds)) {
     fail(StrId::STR_FILE_OPEN_FAILED);
     return;
@@ -178,14 +185,17 @@ void FeedActivity::beginSync() {
 }
 bool FeedActivity::fetchNext() {
   if (nextFeed >= feeds.size() || feeds[nextFeed].empty()) return false;
+  return fetch(feeds[nextFeed++], Screen::Syncing);
+}
+bool FeedActivity::fetch(const std::string& url, Screen operation) {
   {
     RenderLock lock(*this);
-    screen = Screen::Busy;
+    screen = operation;
     closeRouting();
     count = 1;
     nav.reset();
     row(0, tr(STR_CANCEL));
-    status = StrId::STR_FEED_LOADING;
+    status = operation == Screen::FetchingArticle ? StrId::STR_FEED_ARTICLE_LOADING : StrId::STR_FEED_LOADING;
     timestamp[0] = 0;
   }
   requestUpdateAndWait();
@@ -193,13 +203,81 @@ bool FeedActivity::fetchNext() {
     RenderLock lock(*this);
     if (auto* fonts = renderer.getFontCacheManager()) fonts->releaseSdFontCaches();
   }
-  return download.start(feeds[nextFeed++], RAW_PATH, 512 * 1024);
+  return download.start(url, RAW_PATH, 512 * 1024);
+}
+void FeedActivity::selectArticle() {
+  if (!pages::validUrl(item.target)) {
+    fail(StrId::STR_WEB_BAD_URL);
+    return;
+  }
+  const auto key = pages::pageKey(item.target);
+  auto info = makeUniqueNoThrow<pages::PageInfo>();
+  if (!info) {
+    LOG_ERR("FEEDS", "Cannot allocate %u bytes for page metadata", static_cast<unsigned>(sizeof(pages::PageInfo)));
+    fail(StrId::STR_MEMORY_ERROR);
+    return;
+  }
+  if (pages::readPageInfo(key, *info)) {
+    if (!strcmp(info->url, item.target))
+      openArticle(key);
+    else
+      fail(StrId::STR_FILE_OPEN_FAILED);
+    return;
+  }
+  info.reset();
+  auto keys = makeUniqueNoThrow<pages::PageKeys>();
+  if (!keys) {
+    LOG_ERR("FEEDS", "Cannot allocate %u bytes for saved keys", static_cast<unsigned>(sizeof(pages::PageKeys)));
+    fail(StrId::STR_MEMORY_ERROR);
+    return;
+  }
+  if (!pages::listPageKeys(*keys)) {
+    fail(StrId::STR_FILE_OPEN_FAILED);
+    return;
+  }
+  if (keys->count >= pages::MAX_PAGES) {
+    fail(StrId::STR_WEB_CACHE_FULL);
+    return;
+  }
+  keys.reset();
+  connect(Request::Article);
+}
+void FeedActivity::openArticle(const std::string& key) {
+  auto reader = makeUniqueNoThrow<SavedPageReaderActivity>(renderer, mappedInput, key);
+  if (!reader) {
+    LOG_ERR("FEEDS", "Cannot allocate %u bytes for article reader",
+            static_cast<unsigned>(sizeof(SavedPageReaderActivity)));
+    fail(StrId::STR_MEMORY_ERROR);
+    return;
+  }
+  cache.close();
+  startActivityForResult(std::move(reader), [this](const ActivityResult&) { articles(pageStart); });
+}
+void FeedActivity::finishArticle() {
+  const auto* type = download.contentType();
+  const bool plain = pages::mediaTypeIs(type, "text/plain");
+  if (!plain && !pages::mediaTypeIs(type, "text/html") && !pages::mediaTypeIs(type, "application/xhtml+xml")) {
+    fail(StrId::STR_WEB_UNSUPPORTED_CONTENT);
+    return;
+  }
+  // Key by the feed's stable target so a redirect still opens offline next time.
+  std::string key;
+  if (!pages::importPage(RAW_PATH, item.target, plain, key)) {
+    fail(StrId::STR_WEB_SAVE_FAILED);
+    return;
+  }
+  Storage.remove(RAW_PATH);
+  openArticle(key);
 }
 void FeedActivity::done() {
   const auto result = download.result();
   download.stop();
   if (result != VerifiedDownload::Result::Ok) {
     fail(result == VerifiedDownload::Result::Memory ? StrId::STR_MEMORY_ERROR : StrId::STR_FEED_FAILED);
+    return;
+  }
+  if (screen == Screen::FetchingArticle) {
+    finishArticle();
     return;
   }
   const bool parsed = data::parseFeed(RAW_PATH, download.finalUrl(), writer);
@@ -222,13 +300,13 @@ void FeedActivity::done() {
 }
 void FeedActivity::activateIndex(int index) {
   app.clearTapFlash();
-  if (screen == Screen::Busy) {
+  if (busy()) {
     download.cancel();
     return;
   }
   if (screen == Screen::Home) {
     if (index == 0)
-      connect();
+      connect(Request::Refresh);
     else if (index == 1)
       articles();
     else if (index >= 2 && index < 6)
@@ -244,16 +322,11 @@ void FeedActivity::activateIndex(int index) {
       fail(StrId::STR_FILE_OPEN_FAILED);
       return;
     }
-    auto web = makeUniqueNoThrow<TextWebActivity>(renderer, mappedInput, std::string(item.target));
-    if (!web) {
-      fail(StrId::STR_MEMORY_ERROR);
-      return;
-    }
-    startActivityForResult(std::move(web), [this](const ActivityResult&) { articles(pageStart); });
+    selectArticle();
   }
 }
 void FeedActivity::onBackButton() {
-  if (screen == Screen::Busy)
+  if (busy())
     download.cancel();
   else if (screen != Screen::Home)
     menu();
@@ -261,7 +334,7 @@ void FeedActivity::onBackButton() {
     finish();
 }
 void FeedActivity::loop() {
-  if (screen == Screen::Busy && download.done()) {
+  if (busy() && download.done()) {
     done();
     return;
   }

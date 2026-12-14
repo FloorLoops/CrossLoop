@@ -14,6 +14,15 @@ constexpr size_t HEADER_BYTES = 32 + 1025;
 constexpr size_t BODY_OFFSET = HEADER_BYTES + MAX_LINKS * LINK_BYTES;
 constexpr char CACHE_DIRECTORY[] = "/.crosspoint/web";
 
+constexpr size_t MAX_PAGES = 32;
+struct PageKeys {
+  char values[MAX_PAGES][33]{};
+  unsigned count = 0;
+  bool more = false;
+};
+
+bool listPageKeys(PageKeys& keys, unsigned first = 0);
+
 struct PageInfo {
   char url[1025]{};
   uint32_t textBytes = 0;
@@ -22,19 +31,11 @@ struct PageInfo {
   uint32_t bodyOffset = BODY_OFFSET;
   uint16_t linkBytes = LINK_BYTES;
 };
-struct PageLink {
-  char url[1025]{};
-  char label[128]{};
-  uint32_t textOffset = UINT32_MAX;
-};
 
 std::string pageKey(const std::string& url);
 std::string pagePath(const std::string& key);
 bool readPageInfo(const std::string& key, PageInfo& info);
 bool openPageFile(const std::string& key, HalFile& file, PageInfo& info);
-bool readPageLink(const std::string& key, unsigned index, PageLink& link);
-// Reuse an already validated file while reading its link index. Changes its seek position.
-bool readPageLink(HalFile& file, const PageInfo& info, unsigned index, PageLink& link);
 bool importPage(const std::string& rawPath, const std::string& url, bool plainText, std::string& key);
 bool exportPageText(const std::string& key, std::string& textPath);
 }  // namespace crossloop::web

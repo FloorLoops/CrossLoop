@@ -1,10 +1,10 @@
 # CrossLoop feature intake
 
-Current source candidate: **0.9.0-rc.5**, with Google/English Wikipedia search,
-32-entry Back/Forward history, inline link markers and safer file cleanup.
-See [the candidate guide](NOV13-BROWSER.md) for scope, limits and pending physical
-acceptance. The milestone tables below preserve historical receipts and are not
-a claim about the currently installed firmware.
+Current testing candidate **0.9.0-rc.8** uses separate X3 and X4 Pro applications. Start with the [current guide](RC8-TESTING.md). Both keep offline articles, the reading hub and dedicated online services. General web browsing is excluded.
+
+## Earlier releases
+
+The browser notes in [the rc.5 archive](NOV13-BROWSER.md) and the tables below are historical. They do not describe the current menus or identify software currently running on a reader.
 
 November 8 scope update: Elias selected **Crossed Orbits** and requested holiday branding, completion of wanted features, suitable community-requested additions, a speed/buffer pass, rc.4 testing, then v1. The previously deferred light, library and image improvements are now in this preparation scope. Source implementation is not hardware acceptance. The original chat remains the sole writer; Fable supplies a read-only review.
 

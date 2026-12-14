@@ -324,7 +324,7 @@ bool loadWeather(WeatherData& data) {
   if (!item || !loaded || !reader.open(Dataset::Weather) || reader.size() != 5 || !reader.read(0, *item) ||
       strcmp(item->id, "weather-v1") || strlen(item->title) >= sizeof(loaded->place) || item->flags > 1)
     return false;
-  snprintf(loaded->place, sizeof(loaded->place), "%s", item->title);
+  memcpy(loaded->place, item->title, strlen(item->title) + 1);
   loaded->fahrenheit = item->flags != 0;
   loaded->syncedAt = reader.timestamp();
   unsigned code = 0, daylight = 0;
@@ -337,7 +337,7 @@ bool loadWeather(WeatherData& data) {
     return false;
   loaded->code = static_cast<uint8_t>(code);
   loaded->daylight = daylight != 0;
-  snprintf(loaded->observed, sizeof(loaded->observed), "%s", item->when);
+  memcpy(loaded->observed, item->when, strlen(item->when) + 1);
   for (unsigned i = 0; i < 3; ++i) {
     auto& day = loaded->days[i];
     if (!reader.read(i + 2, *item) || strlen(item->id) != 10 || !numeric(item->title, strlen(item->title), day.low) ||

@@ -27,6 +27,17 @@ bool parse(const std::string& json, TickTickResponse kind = TickTickResponse::Ta
          parseTickTick("/raw", kind, "project1", writer) && writer.commit();
 }
 int main() {
+  // The HAL rejects close() on a default handle. Empty views and early exits must be safe.
+  {
+    CacheReader empty;
+    empty.close();
+    CHECK(!empty.open(Dataset::Feeds));
+    empty.close();
+    CacheWriter aborted;
+    aborted.cancel();
+    aborted.cancel();
+    CHECK(!aborted.commit());
+  }
   for (const std::string value :
        {"{}", "[]", "[{},[1,true,null],3]", "{\"k\":{\"a\":[false,\"\\u1234\"]}}", "0", "-0.1E+3", "\"a\\\\b\""}) {
     for (size_t split = 0; split <= value.size(); ++split) CHECK(structure(value, split));

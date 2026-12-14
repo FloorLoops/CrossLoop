@@ -30,7 +30,7 @@ class CacheReader {
  public:
   bool open(Dataset dataset);
   void close() {
-    file.close();
+    if (file) file.close();
     count = 0;
     syncedAt = 0;
   }

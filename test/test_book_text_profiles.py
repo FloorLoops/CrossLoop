@@ -270,7 +270,11 @@ int main() {
 for key, value in {"STYLE": style, "GETTER": style_getter, "USE": use_decl,
                    "SETTER_DECL": setter_decl, "INVOKE": invoke, "METHODS": methods}.items():
     harness = harness.replace("@" + key + "@", value)
-json_header = ROOT / ".pio/libdeps/x4pro-gh_release/ArduinoJson/src"
+json_header = next(
+    (path for target in ("crossloop-x4pro", "crossloop-x3", "x4pro-gh_release")
+     if ((path := ROOT / ".pio/libdeps" / target / "ArduinoJson/src") / "ArduinoJson.h").is_file()),
+    ROOT / ".pio/libdeps/crossloop-x4pro/ArduinoJson/src",
+)
 compiler = os.environ.get("CXX") or shutil.which("g++") or shutil.which("clang++") or shutil.which("cl")
 if not compiler:
     raise SystemExit("A C++20 host compiler is required; use the existing developer environment.")

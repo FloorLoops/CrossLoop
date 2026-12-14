@@ -159,6 +159,10 @@ int main() {
     fake::files["/calendar"] = std::vector<uint8_t>(value.begin(), value.end());
   };
   IcalReader reader;
+  reader.close();
+  CHECK(!reader.open("/absent.ics"));
+  reader.close();
+  reader.close();
   raw("\xef\xbb\xbf"
       "BEGIN:VCALENDAR\r\nSUMMARY:hello\r\n world\r\nEND:VCALENDAR\r\n");
   CHECK(reader.open("/calendar"));

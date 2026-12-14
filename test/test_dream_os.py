@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='crossloop-dream-') as folder:
         ('SavedItems', 'SavedItems.cpp', [ROOT/'test/dream/stubs', ROOT/'test/library_builder/stubs']),
         ('ReadingGoal', 'ReadingGoal.cpp', [ROOT/'test/web_text/stubs', ROOT/'lib/Memory']),
     ]:
-        output = Path(folder)/name
+        output = Path(folder)/(name + '.exe')
         args = [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror']
         args += ['-I'+str(p) for p in [*extra, ROOT/'src']]
         args += [str(ROOT/'test/dream'/f'{name}Test.cpp'), str(ROOT/'src/util'/source), '-o', str(output)]

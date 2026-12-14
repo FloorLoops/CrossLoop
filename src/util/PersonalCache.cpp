@@ -148,7 +148,7 @@ bool CacheWriter::commit() {
   return true;
 }
 void CacheWriter::cancel() {
-  file.close();
+  if (file) file.close();
   if (!temporary.empty()) Storage.remove(temporary.c_str());
   temporary.clear();
   count = 0;

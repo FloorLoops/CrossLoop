@@ -1,6 +1,5 @@
 #pragma once
-#if CROSSLOOP_DREAM_OS || CROSSLOOP_NETSURF_PROBE
-#include <HalMemory.h>
+#if CROSSLOOP_DREAM_OS
 
 #include "activities/UiListActivity.h"
 #include "util/SavedItems.h"
@@ -20,9 +19,10 @@ class SavedItemsActivity final : public UiListActivity {
   void onRowLongPress(int index) override;
   bool handleButtons() override;
   void reload();
-  crossloop::saved::Table* table() const;
+  bool resolveRow(int index);
   crossloop::saved::Kind kind;
-  HalMemory::PsramBuffer data;
+  crossloop::saved::Listing listing;
+  crossloop::saved::Entry selected;
   uint8_t ordinals[crossloop::saved::CAPACITY]{};
   freeink::ui::ListItem rows[crossloop::saved::CAPACITY]{};
   int count = 0;
